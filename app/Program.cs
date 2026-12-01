@@ -69,6 +69,13 @@ app.UseStaticFiles();
 
 app.MapGet("/health", () => "ok");
 
+app.MapGet("/config", () => Results.Json(new
+{
+    domain = builder.Configuration["Auth0:Domain"],
+    clientId = builder.Configuration["Auth0:ClientId"],
+    audience = builder.Configuration["Auth0:Audience"]
+}));
+
 // De API. Wie je bent, staat voorlopig in de header X-User.
 var api = app.MapGroup("/api").RequireAuthorization();
 api.MapGet("/users", async (UnbreakableContext db) =>
