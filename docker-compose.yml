@@ -58,6 +58,8 @@ services:
     # Geen ports: de app is alleen bereikbaar via BunkerWeb.
     environment:
       ConnectionStrings__Unbreakable: "Host=db;Port=5432;Database=unbreakable;Username=unbreakable;Password=${POSTGRES_PASSWORD}"
+      Auth0__Domain: ${AUTH0_DOMAIN}
+      Auth0__Audience: ${AUTH0_AUDIENCE}
     depends_on:
       - db
     restart: unless-stopped

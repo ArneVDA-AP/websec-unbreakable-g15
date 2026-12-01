@@ -2,6 +2,8 @@ using Microsoft.EntityFrameworkCore;
 using Newtonsoft.Json;
 using Unbreakable.Data;
 using Unbreakable.Models;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.IdentityModel.Tokens;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -10,6 +12,26 @@ builder.Services.AddDbContext<UnbreakableContext>(options =>
 
 builder.Services.AddCors(options =>
     options.AddDefaultPolicy(policy => policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod()));
+
+var authority = $"https://{builder.Configuration["Auth0:Domain"]}/";
+
+builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        options.Authority = authority;
+        options.MapInboundClaims = false;
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidIssuer = authority,
+            ValidAudience = builder.Configuration["Auth0:Audience"],
+            ValidAlgorithms = new[] { SecurityAlgorithms.RsaSha256 },
+            ClockSkew = TimeSpan.FromSeconds(30),
+            NameClaimType = "sub"
+        };
+    });
+
+builder.Services.AddAuthorization();
 
 var app = builder.Build();
 
@@ -38,6 +60,8 @@ using (var scope = app.Services.CreateScope())
 
 app.UseDeveloperExceptionPage();
 app.UseCors();
+app.UseAuthentication();
+app.UseAuthorization();
 
 // De SPA: index.html, JavaScript en CSS uit wwwroot.
 app.UseDefaultFiles();
@@ -46,8 +70,7 @@ app.UseStaticFiles();
 app.MapGet("/health", () => "ok");
 
 // De API. Wie je bent, staat voorlopig in de header X-User.
-var api = app.MapGroup("/api");
-
+var api = app.MapGroup("/api").RequireAuthorization();
 api.MapGet("/users", async (UnbreakableContext db) =>
 {
     var senders = await db.Messages.Select(m => m.Sender).Distinct().ToListAsync();
@@ -115,11 +138,7 @@ api.MapGet("/messages/{id:int}", async (int id, UnbreakableContext db) =>
 api.MapPost("/messages", async (Message message, HttpRequest request, UnbreakableContext db) =>
 {
     // Geen afzender meegegeven? Dan nemen we wie je bent.
-    if (string.IsNullOrEmpty(message.Sender))
-    {
-        message.Sender = CurrentUser(request);
-    }
-
+    message.Sender = CurrentUser(request);
     message.Id = 0;
     message.SentAt = DateTime.UtcNow;
 
@@ -146,5 +165,6 @@ app.Run();
 
 static string CurrentUser(HttpRequest request)
 {
-    return request.Headers["X-User"].ToString();
+    return request.HttpContext.User.FindFirst("sub")?.Value;
+
 }
