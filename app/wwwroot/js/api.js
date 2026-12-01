@@ -1,17 +1,60 @@
 // Praat met de API. Alles wat de SPA weet, komt van hier.
 
-const USER_KEY = 'unbreakable_user';
+import { Auth0Client } from '../lib/auth0-spa-js/auth0-spa-js.production.esm.js';
 
-export function currentUser() {
-    return localStorage.getItem(USER_KEY);
+let client = null;
+let profile = null;
+
+export async function initAuth() {
+    const config = await (await fetch('/config')).json();
+
+    client = new Auth0Client({
+        domain: config.domain,
+        clientId: config.clientId,
+        authorizationParams: {
+            audience: config.audience,
+            redirect_uri: window.location.origin,
+            scope: 'openid profile email',
+        },
+        cacheLocation: 'memory',
+        useRefreshTokens: false,
+    });
+
+    const query = new URLSearchParams(window.location.search);
+    if (query.has('state') && (query.has('code') || query.has('error'))) {
+        try {
+            const result = await client.handleRedirectCallback();
+            const target = (result.appState && result.appState.target) || '#/inbox';
+            window.history.replaceState({}, document.title, window.location.pathname + target);
+        } catch (error) {
+            window.history.replaceState({}, document.title, window.location.pathname);
+            throw error;
+        }
+    }
+
+    profile = (await client.getUser()) || null;
 }
 
-export function setUser(name) {
-    localStorage.setItem(USER_KEY, name);
+export function currentUser() {
+    return profile ? (profile.email || profile.sub) : null;
+}
+
+export function login(target) {
+    return client.loginWithRedirect({ appState: { target: target || '#/inbox' } });
+}
+
+export function logout() {
+    return client.logout({ logoutParams: { returnTo: window.location.origin } });
 }
 
 async function call(method, path, body) {
-    const headers = { 'X-User': currentUser() || '' };
+    const token = await client.getTokenSilently({ cacheMode: 'cache-only' });
+    if (!token) {
+        await login(location.hash);
+        return new Promise(() => {});
+    }
+
+    const headers = { 'Authorization': 'Bearer ' + token };
     const options = { method, headers };
 
     if (body !== undefined) {
@@ -30,6 +73,7 @@ async function call(method, path, body) {
 
 export const api = {
     users: () => call('GET', '/users'),
+    sent: () => call('GET', '/messages/sent'),
     inbox: (from) => call('GET', '/messages' + (from ? '?from=' + encodeURIComponent(from) : '')),
     search: (q) => call('GET', '/messages/search?q=' + encodeURIComponent(q)),
     message: (id) => call('GET', '/messages/' + id),

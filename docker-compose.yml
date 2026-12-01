@@ -46,6 +46,9 @@ services:
       USE_MODSECURITY_CRS: "yes"
       MODSECURITY_CRS_VERSION: "4"
       CUSTOM_CONF_MODSEC_CRS_paranoia: 'SecAction "id:900000,phase:1,nolog,pass,t:none,setvar:tx.blocking_paranoia_level=2"'
+      CUSTOM_CONF_MODSEC_CRS_oidc_callback: 'SecRule REQUEST_FILENAME "@streq /" "id:10001,phase:1,pass,nolog,t:none,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:code,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:state,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:iss"'
+      CONTENT_SECURITY_POLICY: "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://${AUTH0_DOMAIN}; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+      ALLOWED_METHODS: "GET|POST|HEAD|DELETE"
     volumes:
       # Instellingen, cache en certificaten van Let's Encrypt blijven bewaard
       - bw-storage:/data
@@ -58,15 +61,25 @@ services:
     # Geen ports: de app is alleen bereikbaar via BunkerWeb.
     environment:
       ConnectionStrings__Unbreakable: "Host=db;Port=5432;Database=unbreakable;Username=unbreakable;Password=${POSTGRES_PASSWORD}"
+      Auth0__Domain: ${AUTH0_DOMAIN}
+      Auth0__Audience: ${AUTH0_AUDIENCE}
+      Auth0__ClientId: ${AUTH0_CLIENT_ID}
+      Fga__ApiUrl: "http://openfga:8080"
+      Fga__StoreId: ${FGA_STORE_ID}
+      Fga__ModelId: ${FGA_MODEL_ID}
+      Fga__PresharedKey: ${OPENFGA_PRESHARED_KEY}
+      Fga__ListObjectsMax: "5000"
     depends_on:
       - db
+      - openfga
     restart: unless-stopped
     networks:
       - bw-services
       - app-data
+      - fga
 
   db:
-    image: postgres:17
+    image: postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
     environment:
       POSTGRES_DB: unbreakable
       POSTGRES_USER: unbreakable
@@ -76,6 +89,55 @@ services:
     restart: unless-stopped
     networks:
       - app-data
+
+  fga-db:
+    image: postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
+    environment:
+      POSTGRES_DB: openfga
+      POSTGRES_USER: openfga
+      POSTGRES_PASSWORD: ${OPENFGA_DB_PASSWORD}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U openfga -d openfga"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - fgadata:/var/lib/postgresql/data
+    restart: unless-stopped
+    networks:
+      - fga-data
+
+  fga-migrate:
+    image: openfga/openfga:v1.22.0@sha256:9cf9a20af32a40434cd3a788c429879439ee9ea9abf65c9c200ee17cd43f769e
+    command: migrate
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: "postgres://openfga:${OPENFGA_DB_PASSWORD}@fga-db:5432/openfga?sslmode=disable"
+    depends_on:
+      fga-db:
+        condition: service_healthy
+    restart: "no"
+    networks:
+      - fga-data
+
+  openfga:
+    image: openfga/openfga:v1.22.0@sha256:9cf9a20af32a40434cd3a788c429879439ee9ea9abf65c9c200ee17cd43f769e
+    command: run
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: "postgres://openfga:${OPENFGA_DB_PASSWORD}@fga-db:5432/openfga?sslmode=disable"
+      OPENFGA_AUTHN_METHOD: preshared
+      OPENFGA_AUTHN_PRESHARED_KEYS: ${OPENFGA_PRESHARED_KEY}
+      OPENFGA_PLAYGROUND_ENABLED: "false"
+      OPENFGA_LIST_OBJECTS_MAX_RESULTS: "5000"
+      OPENFGA_LIST_OBJECTS_DEADLINE: "5s"
+    depends_on:
+      fga-migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    networks:
+      - fga
+      - fga-data
 
 networks:
   bw-universe:
@@ -89,6 +151,12 @@ networks:
   app-data:
     name: app-data
 
+  fga:
+    name: fga
+  fga-data:
+    name: fga-data
+
 volumes:
   bw-storage:
   dbdata:
+  fgadata:

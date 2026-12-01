@@ -1,6 +1,6 @@
 // De schermen van Unbreakable. Navigeren gebeurt met het deel na # in de URL.
 
-import { api, currentUser, setUser } from './api.js';
+import { api, currentUser, initAuth, login, logout } from './api.js';
 import * as otp from './crypto.js';
 
 const app = document.getElementById('app');
@@ -23,7 +23,7 @@ function formatDate(value) {
 function showWho() {
     const user = currentUser();
     document.getElementById('who').innerHTML = user
-        ? `Je bent <strong>${escapeHtml(user)}</strong> (<a href="#/">wisselen</a>)`
+        ? `Je bent <strong>${escapeHtml(user)}</strong> (<a href="#/uit">uitloggen</a>)`
         : '';
 }
 
@@ -37,26 +37,17 @@ function renderLogin() {
             <p class="lead">Berichten die niemand anders kan lezen. Dat is toch de bedoeling.</p>
         </div>
         <div class="row justify-content-center">
-            <div class="col-md-5">
-                ${user ? `<p>Je gebruikt Unbreakable als <strong>${escapeHtml(user)}</strong>.
-                          <a href="#/inbox">Naar je inbox</a></p>
-                          <p>Iemand anders? Vul hieronder een andere naam in.</p>` : ''}
-                <form id="login">
-                    <div class="form-group">
-                        <label for="name">Wie ben je?</label>
-                        <input id="name" class="form-control" placeholder="bijvoorbeeld Anna"
-                               required minlength="2" maxlength="40" />
-                    </div>
-                    <button type="submit" class="btn btn-primary">Verder</button>
-                </form>
+            <div class="col-md-5 text-center">
+                ${user ? `<p>Je bent ingelogd als <strong>${escapeHtml(user)}</strong>.
+                          <a href="#/inbox">Naar je inbox</a></p>`
+                       : `<button type="button" id="login" class="btn btn-primary">Inloggen</button>`}
             </div>
         </div>`;
 
-    document.getElementById('login').addEventListener('submit', (event) => {
-        event.preventDefault();
-        setUser(document.getElementById('name').value.trim());
-        location.hash = '#/inbox';
-    });
+    const button = document.getElementById('login');
+    if (button) {
+        button.addEventListener('click', () => login('#/inbox'));
+    }
 }
 
 // ------------------------------------------------------------------ inbox
@@ -67,7 +58,8 @@ async function renderInbox(params) {
     const from = params.get('from') || '';
 
     const all = await api.inbox();
-    const senders = [...new Set(all.map(m => m.sender))].sort();
+    const senders = [...new Map(all.map(m => [m.sender, m.senderLabel])).entries()]
+        .sort((a, b) => a[1].localeCompare(b[1]));
     const found = q ? await api.search(q) : all;
     const messages = found.filter(m => !from || m.sender === from);
 
@@ -75,6 +67,7 @@ async function renderInbox(params) {
         <h1>Inbox van ${escapeHtml(user)}</h1>
         <p>
             <a href="#/nieuw" class="btn btn-primary">Nieuw bericht</a>
+            <a href="#/verzonden" class="btn btn-outline-secondary">Verzonden</a>
             <button id="export" class="btn btn-outline-secondary">Exporteer als JSON</button>
         </p>
         <form id="filter" class="mb-3">
@@ -83,7 +76,7 @@ async function renderInbox(params) {
                     <label for="from">Van</label>
                     <select id="from" class="form-control">
                         <option value="">Iedereen</option>
-                        ${senders.map(s => `<option value="${escapeHtml(s)}" ${s === from ? 'selected' : ''}>${escapeHtml(s)}</option>`).join('')}
+                        ${senders.map(([sub, label]) => `<option value="${escapeHtml(sub)}" ${sub === from ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('')}
                     </select>
                 </div>
                 <div class="col-auto">
@@ -99,13 +92,13 @@ async function renderInbox(params) {
         <div id="list"></div>`;
 
     if (q) {
-        window.jQuery('#searched').html('Je zocht naar: ' + q);
+        window.jQuery('#searched').text('Je zocht naar: ' + q);
     }
 
     const rows = messages.map(m => `
         <tr>
-            <td>${escapeHtml(m.sender)}</td>
-            <td><a href="#/bericht/${m.id}">${m.subject}</a></td>
+            <td>${escapeHtml(m.senderLabel)}</td>
+            <td><a href="#/bericht/${m.id}">${escapeHtml(m.subject)}</a></td>
             <td>${formatDate(m.sentAt)}</td>
         </tr>`).join('');
 
@@ -150,8 +143,8 @@ async function renderMessage(id) {
     app.innerHTML = `
         <h1>${escapeHtml(m.subject)}</h1>
         <dl class="row">
-            <dt class="col-sm-2">Van</dt><dd class="col-sm-10">${escapeHtml(m.sender)}</dd>
-            <dt class="col-sm-2">Aan</dt><dd class="col-sm-10">${escapeHtml(m.recipient)}</dd>
+            <dt class="col-sm-2">Van</dt><dd class="col-sm-10">${escapeHtml(m.senderLabel)}</dd>
+            <dt class="col-sm-2">Aan</dt><dd class="col-sm-10">${escapeHtml(m.recipientLabel)}</dd>
             <dt class="col-sm-2">Verzonden</dt><dd class="col-sm-10">${formatDate(m.sentAt)}</dd>
             <dt class="col-sm-2">Codeboeklijn</dt><dd class="col-sm-10">${escapeHtml(m.keyLine)}</dd>
             <dt class="col-sm-2">Ciphertext</dt><dd class="col-sm-10"><code id="cipher"></code></dd>
@@ -170,7 +163,6 @@ async function renderMessage(id) {
         <div id="status"></div>
         <div id="bodycard" class="card mb-3 d-none"><div class="card-body message-body" id="body"></div></div>
         <p>
-            <button id="delete" class="btn btn-outline-danger">Verwijderen</button>
             <a href="#/inbox" class="btn btn-link">Terug naar je inbox</a>
         </p>`;
 
@@ -200,11 +192,43 @@ async function renderMessage(id) {
         }
     });
 
-    document.getElementById('delete').addEventListener('click', async () => {
-        if (confirm('Ben je zeker dat je dit bericht wil verwijderen?')) {
-            await api.remove(id);
-            location.hash = '#/inbox';
-        }
+}
+
+async function renderSent() {
+    const messages = await api.sent();
+
+    const rows = messages.map(m => `
+        <tr>
+            <td>${escapeHtml(m.recipientLabel)}</td>
+            <td>${formatDate(m.sentAt)}</td>
+            <td><button class="btn btn-sm btn-outline-danger" data-id="${escapeHtml(m.id)}">Verwijderen</button></td>
+        </tr>`).join('');
+
+    app.innerHTML = `
+        <h1>Verzonden door ${escapeHtml(currentUser())}</h1>
+        <p class="text-muted">Je ziet aan wie en wanneer je iets stuurde. De inhoud kan enkel de ontvanger lezen.
+           Verwijderen haalt het bericht ook weg bij de ontvanger.</p>
+        <div id="status"></div>
+        ${messages.length
+            ? `<table class="table">
+                   <thead><tr><th>Aan</th><th>Verzonden</th><th></th></tr></thead>
+                   <tbody>${rows}</tbody>
+               </table>`
+            : '<p class="text-muted">Geen verzonden berichten.</p>'}
+        <p><a href="#/inbox" class="btn btn-link">Terug naar je inbox</a></p>`;
+
+    app.querySelectorAll('button[data-id]').forEach((button) => {
+        button.addEventListener('click', async () => {
+            if (!confirm('Ben je zeker dat je dit bericht wil verwijderen?')) {
+                return;
+            }
+            try {
+                await api.remove(button.dataset.id);
+                await renderSent();
+            } catch (error) {
+                showStatus(document.getElementById('status'), 'danger', error.message);
+            }
+        });
     });
 }
 
@@ -221,11 +245,10 @@ async function renderNew() {
                 <form id="compose" autocomplete="off">
                     <div class="form-group">
                         <label for="recipient">Aan</label>
-                        <input id="recipient" class="form-control" list="known-users" autocomplete="off"
-                               required minlength="2" maxlength="40" />
-                        <datalist id="known-users">
-                            ${users.map(u => `<option value="${escapeHtml(u)}"></option>`).join('')}
-                        </datalist>
+                        <select id="recipient" class="form-control" required>
+                            <option value="">Kies een ontvanger</option>
+                            ${users.map(u => `<option value="${escapeHtml(u.sub)}">${escapeHtml(u.label)}</option>`).join('')}
+                        </select>
                     </div>
                     <div class="form-group">
                         <label for="text">Bericht</label>
@@ -287,7 +310,7 @@ async function renderNew() {
             const body = otp.encrypt(result, key);
             const mac = await otp.hmacSign(document.getElementById('mackey').value, line, body);
             await api.send({
-                recipient: document.getElementById('recipient').value.trim(),
+                recipient: document.getElementById('recipient').value,
                 subject: 'Versleuteld bericht',
                 body,
                 keyLine: line,
@@ -329,17 +352,22 @@ async function route() {
         if (path === '/over') {
             return renderAbout();
         }
+        if (path === '/uit') {
+            return await logout();
+        }
         if (!currentUser()) {
-            location.hash = '#/';
-            return;
+            return await login(location.hash);
         }
         if (path === '/inbox') {
             return await renderInbox(params);
         }
+        if (path === '/verzonden') {
+            return await renderSent();
+        }
         if (path === '/nieuw') {
             return await renderNew();
         }
-        const match = path.match(/^\/bericht\/(\d+)$/);
+        const match = path.match(/^\/bericht\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i);
         if (match) {
             return await renderMessage(match[1]);
         }
@@ -350,4 +378,6 @@ async function route() {
 }
 
 window.addEventListener('hashchange', route);
-route();
+initAuth().then(route).catch((error) => {
+    app.innerHTML = `<div class="alert alert-danger">Inloggen mislukt: ${escapeHtml(error.message)}</div>`;
+});
