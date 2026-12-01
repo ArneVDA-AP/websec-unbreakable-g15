@@ -68,6 +68,7 @@ services:
       Fga__StoreId: ${FGA_STORE_ID}
       Fga__ModelId: ${FGA_MODEL_ID}
       Fga__PresharedKey: ${OPENFGA_PRESHARED_KEY}
+      Fga__ListObjectsMax: "5000"
     depends_on:
       - db
       - openfga
@@ -128,6 +129,8 @@ services:
       OPENFGA_AUTHN_METHOD: preshared
       OPENFGA_AUTHN_PRESHARED_KEYS: ${OPENFGA_PRESHARED_KEY}
       OPENFGA_PLAYGROUND_ENABLED: "false"
+      OPENFGA_LIST_OBJECTS_MAX_RESULTS: "5000"
+      OPENFGA_LIST_OBJECTS_DEADLINE: "5s"
     depends_on:
       fga-migrate:
         condition: service_completed_successfully
