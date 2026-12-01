@@ -46,6 +46,9 @@ services:
       USE_MODSECURITY_CRS: "yes"
       MODSECURITY_CRS_VERSION: "4"
       CUSTOM_CONF_MODSEC_CRS_paranoia: 'SecAction "id:900000,phase:1,nolog,pass,t:none,setvar:tx.blocking_paranoia_level=2"'
+      CUSTOM_CONF_MODSEC_CRS_oidc_callback: 'SecRule REQUEST_FILENAME "@streq /" "id:10001,phase:1,pass,nolog,t:none,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:code,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:state,ctl:ruleRemoveTargetByTag=OWASP_CRS;ARGS:iss"'
+      CONTENT_SECURITY_POLICY: "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://${AUTH0_DOMAIN}; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+      ALLOWED_METHODS: "GET|POST|HEAD|DELETE"
     volumes:
       # Instellingen, cache en certificaten van Let's Encrypt blijven bewaard
       - bw-storage:/data
