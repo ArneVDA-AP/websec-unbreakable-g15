@@ -4,15 +4,15 @@ namespace Unbreakable.Models;
 
 public class Message
 {
-    public int Id { get; set; }
+    public Guid Id { get; set; }
 
     [Required]
-    [StringLength(40, MinimumLength = 2)]
+    [StringLength(100, MinimumLength = 2)]
     [Display(Name = "Van")]
     public string Sender { get; set; }
 
     [Required]
-    [StringLength(40, MinimumLength = 2)]
+    [StringLength(100, MinimumLength = 2)]
     [Display(Name = "Aan")]
     public string Recipient { get; set; }
 

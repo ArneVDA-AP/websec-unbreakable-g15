@@ -1,9 +1,12 @@
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
 using Newtonsoft.Json;
+using Unbreakable.Authorization;
 using Unbreakable.Data;
 using Unbreakable.Models;
-using Microsoft.AspNetCore.Authentication.JwtBearer;
-using Microsoft.IdentityModel.Tokens;
+using Unbreakable.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -31,7 +34,28 @@ builder.Services
         };
     });
 
-builder.Services.AddAuthorization();
+builder.Services.AddAuthorization(options =>
+{
+    options.FallbackPolicy = new AuthorizationPolicyBuilder()
+        .RequireAssertion(_ => false)
+        .Build();
+
+    options.AddPolicy("CanRead", policy => policy
+        .RequireAuthenticatedUser()
+        .AddRequirements(new MessageRequirement(Pdp.CanRead)));
+
+    options.AddPolicy("CanDelete", policy => policy
+        .RequireAuthenticatedUser()
+        .AddRequirements(new MessageRequirement(Pdp.CanDelete)));
+});
+
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddHttpClient();
+builder.Services.AddSingleton<Pdp>();
+builder.Services.AddScoped<IAuthorizationHandler, MessageAuthorizationHandler>();
+builder.Services.AddScoped<UserDirectory>();
+builder.Services.AddSingleton<OutboxProcessor>();
+builder.Services.AddHostedService<OutboxWorker>();
 
 var app = builder.Build();
 
@@ -60,102 +84,142 @@ using (var scope = app.Services.CreateScope())
 
 app.UseDeveloperExceptionPage();
 app.UseCors();
-app.UseAuthentication();
-app.UseAuthorization();
 
 // De SPA: index.html, JavaScript en CSS uit wwwroot.
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
-app.MapGet("/health", () => "ok");
+app.Use(async (context, next) =>
+{
+    try
+    {
+        await next();
+    }
+    catch (PdpUnavailableException) when (!context.Response.HasStarted)
+    {
+        context.Response.Clear();
+        context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+        await context.Response.WriteAsJsonAsync(new { error = "Autorisatie is tijdelijk niet beschikbaar." });
+    }
+});
+
+app.UseAuthentication();
+app.UseAuthorization();
+
+app.MapGet("/health", () => "ok").AllowAnonymous();
 
 app.MapGet("/config", () => Results.Json(new
 {
     domain = builder.Configuration["Auth0:Domain"],
     clientId = builder.Configuration["Auth0:ClientId"],
     audience = builder.Configuration["Auth0:Audience"]
-}));
+})).AllowAnonymous();
 
-// De API. Wie je bent, staat voorlopig in de header X-User.
 var api = app.MapGroup("/api").RequireAuthorization();
-api.MapGet("/users", async (UnbreakableContext db) =>
+
+api.AddEndpointFilter(async (context, next) =>
 {
-    var senders = await db.Messages.Select(m => m.Sender).Distinct().ToListAsync();
-    var recipients = await db.Messages.Select(m => m.Recipient).Distinct().ToListAsync();
-    return Results.Ok(senders.Union(recipients).OrderBy(name => name).ToList());
+    var directory = context.HttpContext.RequestServices.GetRequiredService<UserDirectory>();
+    await directory.EnsureAsync(context.HttpContext);
+    return await next(context);
 });
 
-api.MapGet("/messages", async (HttpRequest request, UnbreakableContext db) =>
+api.MapGet("/users", async (UnbreakableContext db) =>
 {
-    var user = CurrentUser(request);
-    if (string.IsNullOrEmpty(user))
-    {
-        return Results.Unauthorized();
-    }
+    var users = await db.Users.OrderBy(u => u.Email).ToListAsync();
+    return Results.Ok(users.Select(u => new UserView(u.Sub, u.Email ?? u.Sub)).ToList());
+});
 
-    var inbox = db.Messages.Where(m => m.Recipient == user);
+api.MapGet("/messages", async (HttpContext http, UnbreakableContext db, Pdp pdp) =>
+{
+    var ids = await pdp.ListAsync(CurrentUser(http), Pdp.CanRead);
+    MarkTruncated(http, ids, pdp);
 
-    var from = request.Query["from"].ToString();
+    var inbox = db.Messages.Where(m => ids.Contains(m.Id));
+
+    var from = http.Request.Query["from"].ToString();
     if (!string.IsNullOrEmpty(from))
     {
         inbox = inbox.Where(m => m.Sender == from);
     }
 
-    return Results.Ok(await inbox.OrderByDescending(m => m.SentAt).ToListAsync());
+    var messages = await inbox.OrderByDescending(m => m.SentAt).ToListAsync();
+    return Results.Ok(await ToViews(db, messages));
 });
 
-api.MapGet("/messages/search", async (HttpRequest request, UnbreakableContext db) =>
+api.MapGet("/messages/search", async (HttpContext http, UnbreakableContext db, Pdp pdp) =>
 {
-    var user = CurrentUser(request);
-    if (string.IsNullOrEmpty(user))
-    {
-        return Results.Unauthorized();
-    }
+    var ids = await pdp.ListAsync(CurrentUser(http), Pdp.CanRead);
+    MarkTruncated(http, ids, pdp);
 
-    var q = request.Query["q"].ToString();
-    var sql = "SELECT * FROM \"Messages\" WHERE \"Recipient\" = '" + user + "' " +
-              "AND (\"Subject\" ILIKE '%" + q + "%' OR \"Body\" ILIKE '%" + q + "%')";
-
-    var messages = await db.Messages.FromSqlRaw(sql).OrderByDescending(m => m.SentAt).ToListAsync();
-    return Results.Ok(messages);
-});
-
-api.MapGet("/messages/export", async (HttpRequest request, UnbreakableContext db) =>
-{
-    var user = CurrentUser(request);
-    if (string.IsNullOrEmpty(user))
-    {
-        return Results.Unauthorized();
-    }
+    var q = http.Request.Query["q"].ToString();
+    var pattern = "%" + q.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
 
     var messages = await db.Messages
-        .Where(m => m.Recipient == user)
+        .Where(m => ids.Contains(m.Id))
+        .Where(m => EF.Functions.ILike(m.Subject, pattern, "\\") || EF.Functions.ILike(m.Body, pattern, "\\"))
+        .OrderByDescending(m => m.SentAt)
+        .ToListAsync();
+
+    return Results.Ok(await ToViews(db, messages));
+});
+
+api.MapGet("/messages/export", async (HttpContext http, UnbreakableContext db, Pdp pdp) =>
+{
+    var ids = await pdp.ListAsync(CurrentUser(http), Pdp.CanRead);
+    MarkTruncated(http, ids, pdp);
+
+    var messages = await db.Messages
+        .Where(m => ids.Contains(m.Id))
         .OrderBy(m => m.SentAt)
         .ToListAsync();
 
-    return Results.Text(JsonConvert.SerializeObject(messages, Formatting.Indented), "application/json");
+    return Results.Text(
+        JsonConvert.SerializeObject(await ToViews(db, messages), Formatting.Indented),
+        "application/json");
 });
 
-api.MapGet("/messages/{id:int}", async (int id, UnbreakableContext db) =>
+api.MapGet("/messages/{id:guid}", async (Guid id, UnbreakableContext db) =>
 {
     var message = await db.Messages.FindAsync(id);
-    return message == null ? Results.NotFound() : Results.Ok(message);
-});
+    if (message == null)
+    {
+        return Results.NotFound();
+    }
 
-api.MapPost("/messages", async (Message message, HttpRequest request, UnbreakableContext db) =>
+    return Results.Ok((await ToViews(db, new List<Message> { message })).Single());
+}).RequireAuthorization("CanRead");
+
+api.MapPost("/messages", async (Message message, HttpContext http, UnbreakableContext db, OutboxProcessor outbox) =>
 {
-    // Geen afzender meegegeven? Dan nemen we wie je bent.
-    message.Sender = CurrentUser(request);
-    message.Id = 0;
+    var sender = CurrentUser(http);
+
+    if (string.IsNullOrEmpty(message.Recipient) || !await db.Users.AnyAsync(u => u.Sub == message.Recipient))
+    {
+        return Results.BadRequest(new { error = "Onbekende ontvanger." });
+    }
+
+    message.Id = Guid.NewGuid();
+    message.Sender = sender;
     message.SentAt = DateTime.UtcNow;
 
     db.Messages.Add(message);
+    db.Outbox.Add(new OutboxEntry
+    {
+        Operation = OutboxEntry.Write,
+        MessageId = message.Id,
+        Sender = message.Sender,
+        Recipient = message.Recipient,
+        CreatedAt = DateTime.UtcNow
+    });
     await db.SaveChangesAsync();
 
-    return Results.Created($"/api/messages/{message.Id}", message);
+    await outbox.ProcessPendingAsync();
+
+    return Results.Created($"/api/messages/{message.Id}", new { id = message.Id });
 });
 
-api.MapDelete("/messages/{id:int}", async (int id, UnbreakableContext db) =>
+api.MapDelete("/messages/{id:guid}", async (Guid id, UnbreakableContext db, OutboxProcessor outbox) =>
 {
     var message = await db.Messages.FindAsync(id);
     if (message == null)
@@ -164,14 +228,46 @@ api.MapDelete("/messages/{id:int}", async (int id, UnbreakableContext db) =>
     }
 
     db.Messages.Remove(message);
+    db.Outbox.Add(new OutboxEntry
+    {
+        Operation = OutboxEntry.Delete,
+        MessageId = message.Id,
+        Sender = message.Sender,
+        Recipient = message.Recipient,
+        CreatedAt = DateTime.UtcNow
+    });
     await db.SaveChangesAsync();
+
+    await outbox.ProcessPendingAsync();
+
     return Results.NoContent();
-});
+}).RequireAuthorization("CanDelete");
 
 app.Run();
 
-static string CurrentUser(HttpRequest request)
+static string CurrentUser(HttpContext http)
 {
-    return request.HttpContext.User.FindFirst("sub")?.Value;
+    return http.User.FindFirst("sub")?.Value;
+}
 
+static void MarkTruncated(HttpContext http, List<Guid> ids, Pdp pdp)
+{
+    if (ids.Count >= pdp.ListLimit)
+    {
+        http.Response.Headers["X-List-Truncated"] = "true";
+    }
+}
+
+static async Task<List<MessageView>> ToViews(UnbreakableContext db, List<Message> messages)
+{
+    var subs = messages.SelectMany(m => new[] { m.Sender, m.Recipient }).Distinct().ToList();
+    var labels = await db.Users
+        .Where(u => subs.Contains(u.Sub))
+        .ToDictionaryAsync(u => u.Sub, u => u.Email ?? u.Sub);
+
+    string Label(string sub) => labels.TryGetValue(sub, out var label) ? label : sub;
+
+    return messages.Select(m => new MessageView(
+        m.Id, m.Sender, Label(m.Sender), m.Recipient, Label(m.Recipient),
+        m.Subject, m.Body, m.SentAt, m.KeyLine, m.Mac)).ToList();
 }

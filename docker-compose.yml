@@ -61,12 +61,18 @@ services:
       Auth0__Domain: ${AUTH0_DOMAIN}
       Auth0__Audience: ${AUTH0_AUDIENCE}
       Auth0__ClientId: ${AUTH0_CLIENT_ID}
+      Fga__ApiUrl: "http://openfga:8080"
+      Fga__StoreId: ${FGA_STORE_ID}
+      Fga__ModelId: ${FGA_MODEL_ID}
+      Fga__PresharedKey: ${OPENFGA_PRESHARED_KEY}
     depends_on:
       - db
+      - openfga
     restart: unless-stopped
     networks:
       - bw-services
       - app-data
+      - fga
 
   db:
     image: postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3

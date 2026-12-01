@@ -58,7 +58,8 @@ async function renderInbox(params) {
     const from = params.get('from') || '';
 
     const all = await api.inbox();
-    const senders = [...new Set(all.map(m => m.sender))].sort();
+    const senders = [...new Map(all.map(m => [m.sender, m.senderLabel])).entries()]
+        .sort((a, b) => a[1].localeCompare(b[1]));
     const found = q ? await api.search(q) : all;
     const messages = found.filter(m => !from || m.sender === from);
 
@@ -74,7 +75,7 @@ async function renderInbox(params) {
                     <label for="from">Van</label>
                     <select id="from" class="form-control">
                         <option value="">Iedereen</option>
-                        ${senders.map(s => `<option value="${escapeHtml(s)}" ${s === from ? 'selected' : ''}>${escapeHtml(s)}</option>`).join('')}
+                        ${senders.map(([sub, label]) => `<option value="${escapeHtml(sub)}" ${sub === from ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('')}
                     </select>
                 </div>
                 <div class="col-auto">
@@ -95,7 +96,7 @@ async function renderInbox(params) {
 
     const rows = messages.map(m => `
         <tr>
-            <td>${escapeHtml(m.sender)}</td>
+            <td>${escapeHtml(m.senderLabel)}</td>
             <td><a href="#/bericht/${m.id}">${escapeHtml(m.subject)}</a></td>
             <td>${formatDate(m.sentAt)}</td>
         </tr>`).join('');
@@ -141,8 +142,8 @@ async function renderMessage(id) {
     app.innerHTML = `
         <h1>${escapeHtml(m.subject)}</h1>
         <dl class="row">
-            <dt class="col-sm-2">Van</dt><dd class="col-sm-10">${escapeHtml(m.sender)}</dd>
-            <dt class="col-sm-2">Aan</dt><dd class="col-sm-10">${escapeHtml(m.recipient)}</dd>
+            <dt class="col-sm-2">Van</dt><dd class="col-sm-10">${escapeHtml(m.senderLabel)}</dd>
+            <dt class="col-sm-2">Aan</dt><dd class="col-sm-10">${escapeHtml(m.recipientLabel)}</dd>
             <dt class="col-sm-2">Verzonden</dt><dd class="col-sm-10">${formatDate(m.sentAt)}</dd>
             <dt class="col-sm-2">Codeboeklijn</dt><dd class="col-sm-10">${escapeHtml(m.keyLine)}</dd>
             <dt class="col-sm-2">Ciphertext</dt><dd class="col-sm-10"><code id="cipher"></code></dd>
@@ -212,11 +213,10 @@ async function renderNew() {
                 <form id="compose" autocomplete="off">
                     <div class="form-group">
                         <label for="recipient">Aan</label>
-                        <input id="recipient" class="form-control" list="known-users" autocomplete="off"
-                               required minlength="2" maxlength="40" />
-                        <datalist id="known-users">
-                            ${users.map(u => `<option value="${escapeHtml(u)}"></option>`).join('')}
-                        </datalist>
+                        <select id="recipient" class="form-control" required>
+                            <option value="">Kies een ontvanger</option>
+                            ${users.map(u => `<option value="${escapeHtml(u.sub)}">${escapeHtml(u.label)}</option>`).join('')}
+                        </select>
                     </div>
                     <div class="form-group">
                         <label for="text">Bericht</label>
@@ -278,7 +278,7 @@ async function renderNew() {
             const body = otp.encrypt(result, key);
             const mac = await otp.hmacSign(document.getElementById('mackey').value, line, body);
             await api.send({
-                recipient: document.getElementById('recipient').value.trim(),
+                recipient: document.getElementById('recipient').value,
                 subject: 'Versleuteld bericht',
                 body,
                 keyLine: line,
@@ -332,7 +332,7 @@ async function route() {
         if (path === '/nieuw') {
             return await renderNew();
         }
-        const match = path.match(/^\/bericht\/(\d+)$/);
+        const match = path.match(/^\/bericht\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i);
         if (match) {
             return await renderMessage(match[1]);
         }
