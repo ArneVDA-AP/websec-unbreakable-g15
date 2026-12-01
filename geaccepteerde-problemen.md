@@ -1,6 +1,6 @@
 # Aanvaarde bevindingen
 
-Bevindingen uit de eerste runs van de pipeline op de ongewijzigde starter app, die we bewust nu niet oplossen. Per bevinding: de tool, of het een echt probleem of een false positive is, en waarom dat nu kan. De bevindingen staan als uitzondering in `.gitleaksignore`, `.trivyignore` en (voor CodeQL) als "Won't fix" in het Security-tabblad van GitHub.
+Bevindingen uit de eerste runs van de pipeline op de ongewijzigde starter app, die we bewust nu niet oplossen. Een bevinding die later hersteld is, blijft staan met de vermelding "hersteld". Per bevinding: de tool, of het een echt probleem of een false positive is, en waarom dat nu kan. De bevindingen staan als uitzondering in `.gitleaksignore`, `.trivyignore` en (voor CodeQL) als "Won't fix" in het Security-tabblad van GitHub.
 
 ## 1. Databankwachtwoord in de code (Gitleaks)
 
@@ -14,11 +14,11 @@ Bevindingen uit de eerste runs van de pipeline op de ongewijzigde starter app, d
 - **Oordeel:** false positive. De string ziet eruit als een key, maar het endpoint staat op het domein `push.unbreakable.example`. Het topniveaudomein `.example` is gereserveerd en bestaat niet, dus de key werkt bij geen enkele dienst.
 - **Waarom kan het nu:** er is geen echt geheim dat kan lekken. Krijgt de app ooit een echte notificatiedienst, dan komt die key in een secret store en niet in de code.
 
-## 3. SQL injection in de zoekfunctie (CodeQL)
+## 3. SQL injection in de zoekfunctie (CodeQL): hersteld in opdracht 4
 
-- **Waar:** `app/Program.cs`, `/api/messages/search`. CodeQL-regel "SQL query built from user-controlled sources": de zoekterm wordt in een SQL-string geplakt die naar `FromSqlRaw` gaat.
-- **Oordeel:** echt probleem. Lokaal aangetoond: met een injectie leest een gebruiker ook berichten die niet voor hem bedoeld zijn.
-- **Waarom kan het nu:** de opdracht laat de bewust zwakke plekken van de starter app nu nog bestaan, en de databank bevat alleen testgegevens. De WAF houdt gangbare vormen tegen, maar niet elke vorm (zie het verslag van opdracht 2), dus de WAF lost het niet op. Het herstel is een geparametriseerde query.
+- **Waar:** `app/Program.cs`, `/api/messages/search`. CodeQL-regel "SQL query built from user-controlled sources": de zoekterm werd in een SQL-string geplakt die naar `FromSqlRaw` ging.
+- **Oordeel:** echt probleem. Lokaal aangetoond: met een injectie las een gebruiker ook berichten die niet voor hem bedoeld waren.
+- **Waarom niet langer aanvaard:** sinds opdracht 4 staan de ID's die de PDP toelaat in deze query. Een injectie zou het filter van de PDP wegschrijven en de autorisatie omzeilen. Het zoeken gebruikt nu `EF.Functions.ILike` met een parameter. De "Won't fix" in het Security-tabblad vervalt.
 
 ## 4. CVE-2024-21907 in Newtonsoft.Json 12.0.1 (Trivy)
 
