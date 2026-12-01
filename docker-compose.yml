@@ -66,7 +66,7 @@ services:
       - app-data
 
   db:
-    image: postgres:17
+    image: postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
     environment:
       POSTGRES_DB: unbreakable
       POSTGRES_USER: unbreakable
@@ -76,6 +76,53 @@ services:
     restart: unless-stopped
     networks:
       - app-data
+
+  fga-db:
+    image: postgres:17@sha256:2d2b8998d31037bf721cfdf764d76ba74171b4fab3431b7f72c27c56ddbdf9e3
+    environment:
+      POSTGRES_DB: openfga
+      POSTGRES_USER: openfga
+      POSTGRES_PASSWORD: ${OPENFGA_DB_PASSWORD}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U openfga -d openfga"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - fgadata:/var/lib/postgresql/data
+    restart: unless-stopped
+    networks:
+      - fga-data
+
+  fga-migrate:
+    image: openfga/openfga:v1.22.0@sha256:9cf9a20af32a40434cd3a788c429879439ee9ea9abf65c9c200ee17cd43f769e
+    command: migrate
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: "postgres://openfga:${OPENFGA_DB_PASSWORD}@fga-db:5432/openfga?sslmode=disable"
+    depends_on:
+      fga-db:
+        condition: service_healthy
+    restart: "no"
+    networks:
+      - fga-data
+
+  openfga:
+    image: openfga/openfga:v1.22.0@sha256:9cf9a20af32a40434cd3a788c429879439ee9ea9abf65c9c200ee17cd43f769e
+    command: run
+    environment:
+      OPENFGA_DATASTORE_ENGINE: postgres
+      OPENFGA_DATASTORE_URI: "postgres://openfga:${OPENFGA_DB_PASSWORD}@fga-db:5432/openfga?sslmode=disable"
+      OPENFGA_AUTHN_METHOD: preshared
+      OPENFGA_AUTHN_PRESHARED_KEYS: ${OPENFGA_PRESHARED_KEY}
+      OPENFGA_PLAYGROUND_ENABLED: "false"
+    depends_on:
+      fga-migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    networks:
+      - fga
+      - fga-data
 
 networks:
   bw-universe:
@@ -89,6 +136,12 @@ networks:
   app-data:
     name: app-data
 
+  fga:
+    name: fga
+  fga-data:
+    name: fga-data
+
 volumes:
   bw-storage:
   dbdata:
+  fgadata:
