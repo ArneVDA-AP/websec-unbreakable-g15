@@ -12,4 +12,10 @@ public record MessageView(
     int KeyLine,
     string Mac);
 
+public record SentView(
+    Guid Id,
+    string Recipient,
+    string RecipientLabel,
+    DateTime SentAt);
+
 public record UserView(string Sub, string Label);

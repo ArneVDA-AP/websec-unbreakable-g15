@@ -179,6 +179,20 @@ api.MapGet("/messages/export", async (HttpContext http, UnbreakableContext db, P
         "application/json");
 });
 
+api.MapGet("/messages/sent", async (HttpContext http, UnbreakableContext db, Pdp pdp) =>
+{
+    var ids = await pdp.ListAsync(CurrentUser(http), Pdp.CanDelete);
+    MarkTruncated(http, ids, pdp);
+
+    var messages = await db.Messages
+        .Where(m => ids.Contains(m.Id))
+        .OrderByDescending(m => m.SentAt)
+        .ToListAsync();
+
+    var views = await ToViews(db, messages);
+    return Results.Ok(views.Select(v => new SentView(v.Id, v.Recipient, v.RecipientLabel, v.SentAt)).ToList());
+});
+
 api.MapGet("/messages/{id:guid}", async (Guid id, UnbreakableContext db) =>
 {
     var message = await db.Messages.FindAsync(id);

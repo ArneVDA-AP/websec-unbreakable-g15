@@ -73,6 +73,7 @@ async function call(method, path, body) {
 
 export const api = {
     users: () => call('GET', '/users'),
+    sent: () => call('GET', '/messages/sent'),
     inbox: (from) => call('GET', '/messages' + (from ? '?from=' + encodeURIComponent(from) : '')),
     search: (q) => call('GET', '/messages/search?q=' + encodeURIComponent(q)),
     message: (id) => call('GET', '/messages/' + id),

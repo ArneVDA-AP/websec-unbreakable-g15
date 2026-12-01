@@ -67,6 +67,7 @@ async function renderInbox(params) {
         <h1>Inbox van ${escapeHtml(user)}</h1>
         <p>
             <a href="#/nieuw" class="btn btn-primary">Nieuw bericht</a>
+            <a href="#/verzonden" class="btn btn-outline-secondary">Verzonden</a>
             <button id="export" class="btn btn-outline-secondary">Exporteer als JSON</button>
         </p>
         <form id="filter" class="mb-3">
@@ -162,7 +163,6 @@ async function renderMessage(id) {
         <div id="status"></div>
         <div id="bodycard" class="card mb-3 d-none"><div class="card-body message-body" id="body"></div></div>
         <p>
-            <button id="delete" class="btn btn-outline-danger">Verwijderen</button>
             <a href="#/inbox" class="btn btn-link">Terug naar je inbox</a>
         </p>`;
 
@@ -192,11 +192,43 @@ async function renderMessage(id) {
         }
     });
 
-    document.getElementById('delete').addEventListener('click', async () => {
-        if (confirm('Ben je zeker dat je dit bericht wil verwijderen?')) {
-            await api.remove(id);
-            location.hash = '#/inbox';
-        }
+}
+
+async function renderSent() {
+    const messages = await api.sent();
+
+    const rows = messages.map(m => `
+        <tr>
+            <td>${escapeHtml(m.recipientLabel)}</td>
+            <td>${formatDate(m.sentAt)}</td>
+            <td><button class="btn btn-sm btn-outline-danger" data-id="${escapeHtml(m.id)}">Verwijderen</button></td>
+        </tr>`).join('');
+
+    app.innerHTML = `
+        <h1>Verzonden door ${escapeHtml(currentUser())}</h1>
+        <p class="text-muted">Je ziet aan wie en wanneer je iets stuurde. De inhoud kan enkel de ontvanger lezen.
+           Verwijderen haalt het bericht ook weg bij de ontvanger.</p>
+        <div id="status"></div>
+        ${messages.length
+            ? `<table class="table">
+                   <thead><tr><th>Aan</th><th>Verzonden</th><th></th></tr></thead>
+                   <tbody>${rows}</tbody>
+               </table>`
+            : '<p class="text-muted">Geen verzonden berichten.</p>'}
+        <p><a href="#/inbox" class="btn btn-link">Terug naar je inbox</a></p>`;
+
+    app.querySelectorAll('button[data-id]').forEach((button) => {
+        button.addEventListener('click', async () => {
+            if (!confirm('Ben je zeker dat je dit bericht wil verwijderen?')) {
+                return;
+            }
+            try {
+                await api.remove(button.dataset.id);
+                await renderSent();
+            } catch (error) {
+                showStatus(document.getElementById('status'), 'danger', error.message);
+            }
+        });
     });
 }
 
@@ -328,6 +360,9 @@ async function route() {
         }
         if (path === '/inbox') {
             return await renderInbox(params);
+        }
+        if (path === '/verzonden') {
+            return await renderSent();
         }
         if (path === '/nieuw') {
             return await renderNew();
