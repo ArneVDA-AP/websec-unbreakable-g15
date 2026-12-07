@@ -1,0 +1,6 @@
+# Alleen voor de O5-demo: laat BunkerWeb de CSP-header weglaten.
+# Gebruik: extra -f docker-compose.demo-nocsp.yml na de andere compose-bestanden.
+services:
+  bw-scheduler:
+    environment:
+      CONTENT_SECURITY_POLICY: ""
