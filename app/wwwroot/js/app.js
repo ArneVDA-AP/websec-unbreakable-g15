@@ -92,13 +92,13 @@ async function renderInbox(params) {
         <div id="list"></div>`;
 
     if (q) {
-        window.jQuery('#searched').text('Je zocht naar: ' + q);
+        window.jQuery('#searched').html('Je zocht naar: ' + q);
     }
 
     const rows = messages.map(m => `
         <tr>
             <td>${escapeHtml(m.senderLabel)}</td>
-            <td><a href="#/bericht/${m.id}">${escapeHtml(m.subject)}</a></td>
+            <td><a href="#/bericht/${m.id}">${m.subject}</a></td>
             <td>${formatDate(m.sentAt)}</td>
         </tr>`).join('');
 
